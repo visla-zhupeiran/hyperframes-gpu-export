@@ -2,7 +2,7 @@
 
 高性能 macOS Apple Silicon 离线视频导出工具，面向 [HyperFrames](https://hyperframes.studio) 工程。通过 GPU 硬件合成、零拷贝 `IOSurface`、Metal `BGRA→NV12`、事件驱动 VideoToolbox 硬件 H.264 编码与原生 AVFoundation 多轨音频混流（**零 FFmpeg 运行时依赖**），在保持**逐帧对齐**与 **`+0.0 ms` 音画同步** 的前提下，相比原版 HyperFrames CLI 导出速度提升 **`3.8× – 15.9×`**。
 
-完整压测数据、阶段拆解与质量验证见 👉 **[BENCHMARK_WIKI.md](./BENCHMARK_WIKI.md)**。
+完整压测数据、阶段拆解与质量验证见 👉 **[wiki.md](./wiki.md)**。
 
 ---
 
@@ -128,7 +128,7 @@ EOF
 
 ## 性能对比速览
 
-在 Apple M4 Pro 上与原版 HyperFrames CLI 实测对比（详见 [BENCHMARK_WIKI.md](./BENCHMARK_WIKI.md)）：
+在 Apple M4 Pro 上与原版 HyperFrames CLI 实测对比（详见 [wiki.md](./wiki.md)）：
 
 | 测试集合 | 原版 HyperFrames（去编译公平口径） | 原版 HyperFrames（含编译总耗时） | 本工具 Daemon (`w=4`) | 综合加速比 |
 | --- | :---: | :---: | :---: | :---: |
