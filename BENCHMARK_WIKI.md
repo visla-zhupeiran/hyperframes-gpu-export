@@ -1,12 +1,84 @@
-# HyperFrames GPU Export vs. 原版 HyperFrames：MP4 导出性能与质量对比
+# HyperFrames GPU Export：使用指南与性能对比 Wiki
 
+> **支持平台**：macOS Apple Silicon（`arm64`：M1 / M2 / M3 / M4 系列，零 FFmpeg / Chrome 外部依赖）  
 > **对比对象**：原版 HyperFrames CLI（`npx hyperframes render`） vs. 本项目 `cefclient --gpu-export-daemon --workers=4`（`v1.0.0`）  
-> **测试平台**：macOS Apple Silicon（Apple M4 Pro，硬件 VideoToolbox H.264 / AAC + Metal）  
 > **更新日期**：2026-12-11
 
 ---
 
-## 1. 核心结论（TL;DR）
+## 1. 快速上手（怎么使用）
+
+### 1.1 下载与安装（首次执行一次）
+
+从本仓库 [Releases (`v1.0.0`)](https://github.com/visla-zhupeiran/hyperframes-gpu-export/releases/tag/v1.0.0) 下载 `cef-gpu-export-macos-arm64.tar.gz`，解压并解除 macOS 下载隔离属性：
+
+```bash
+# 1. 下载发布包（约 225 MB）
+curl -L -o cef-gpu-export-macos-arm64.tar.gz \
+  https://github.com/visla-zhupeiran/hyperframes-gpu-export/releases/download/v1.0.0/cef-gpu-export-macos-arm64.tar.gz
+
+# 2. 解压（务必使用 tar 保留内部符号链接）
+tar -xzf cef-gpu-export-macos-arm64.tar.gz
+
+# 3. 移除 macOS Gatekeeper 隔离属性（首次执行一次即可）
+xattr -cr cefclient.app
+```
+
+> **注意**：请保持整个 `cefclient.app` 目录完整，**不要**单独拷贝 `Contents/MacOS/cefclient`。
+
+### 1.2 方式一：单次 CLI 导出（`--gpu-export`）
+
+帧数传 `0` 会自动读取 HTML 根元素 `[data-composition-id]` 的 `data-width` / `data-height` / `data-fps` / `data-duration`（按官方 `ceil(duration * fps)` 精确计算总帧数）：
+
+```bash
+# 全自动探测分辨率 / 帧率 / 总帧数，4 并发导出（推荐）
+./cefclient.app/Contents/MacOS/cefclient \
+  --gpu-export /abs/path/to/compiled.html /abs/path/to/output.mp4 0 --workers=4
+
+# 显式覆写分辨率、帧率与帧数
+./cefclient.app/Contents/MacOS/cefclient \
+  --gpu-export /abs/path/to/compiled.html /abs/path/to/output.mp4 120 \
+  --width=1080 --height=1080 --fps=60 --start=0 --workers=4
+```
+
+> 输出文件若已存在会报错保护，重新导出前请先删除旧文件或使用新路径。
+
+### 1.3 方式二：常驻 Daemon 模式（`--gpu-export-daemon`，批量/服务集成推荐）
+
+启动一次（`~0.86s`）后常驻热进程池，通过 `stdin` 逐行传入 JSON 任务、`stdout` 逐行返回结果，支持**不同分辨率/帧率任务无缝热切换**：
+
+```bash
+./cefclient.app/Contents/MacOS/cefclient --gpu-export-daemon --workers=4 <<'EOF'
+{"html":"/abs/path/to/video_1080p.html","output":"/tmp/out_1080p.mp4"}
+{"html":"/abs/path/to/video_square.html","output":"/tmp/out_1080x1080.mp4"}
+{"html":"/abs/path/to/video_720.html","output":"/tmp/out_720x720.mp4","fps":60}
+{"cmd":"quit"}
+EOF
+```
+
+- **可用 JSON 字段**：`html`（必填）、`output`（必填）、`frames` / `width` / `height` / `fps` / `start` / `workers`（均可选，省略则自动探测）；退出发送 `{"cmd":"quit"}`。
+- **返回示例**：
+  ```json
+  {"ok":true,"width":1920,"height":1080,"fps_target":30,"frames":1185,"audio_clips":13,"workers":4,"render_seconds":4.85,"job_seconds":7.95,"fps":244.58,"output":"/tmp/out_1080p.mp4"}
+  ```
+
+### 1.4 方式三：使用仓库内置 Node.js 封装脚本
+
+```bash
+# 单工程一键导出（支持传已编译 HTML，或传 HyperFrames 工程目录自动编译并注入 <base href>）
+node scripts/export-project.mjs /abs/path/to/compiled.html /tmp/out.mp4 --workers=4 --overwrite
+
+# 批量常驻 Daemon 导出（或直接在业务代码中 import { GpuExportDaemon }）
+node scripts/daemon-client.mjs \
+  "/abs/path/to/a-compiled.html:/tmp/a.mp4" \
+  "/abs/path/to/b-compiled.html:/tmp/b.mp4"
+```
+
+> **HTML 准备提示**：若源工程包含 HyperFrames 多组件（`data-composition-file`）或 Google Fonts，请先用 HyperFrames 编译器打包为单文件 HTML，并在 `<head>` 中加入 `<base href="file:///工程目录绝对路径/">` 以确保相对路径的图片与音频可正常解析（`scripts/export-project.mjs` 已自动处理）。
+
+---
+
+## 2. 核心结论（TL;DR）
 
 在保证 **逐帧零错位（0 misaligned frames）**、**画面高保真（SSIM `0.9737–0.9998`）**、**原生多轨音视频同步混流（`+0.0 ms` 延迟，零 FFmpeg 运行时依赖）** 的前提下：
 
@@ -21,7 +93,7 @@
 
 ---
 
-## 2. 对比口径说明
+## 3. 对比口径说明
 
 原版 HyperFrames CLI 单次 `render` 包含多个阶段：
 `compile（打包 + 字体本地化） → extract / audio（音频解码混音） → probe / setup → capture（CDP 截图） → encode（FFmpeg 编码） → assemble（音视频封装）`。
@@ -35,9 +107,9 @@
 
 ---
 
-## 3. 全景导出耗时对比
+## 4. 全景导出耗时对比
 
-### 3.1 真实发布片与多分辨率模板（6 个工程，含多轨音频 & 动态分辨率切换）
+### 4.1 真实发布片与多分辨率模板（6 个工程，含多轨音频 & 动态分辨率切换）
 
 6 个任务在**同一个常驻 daemon 会话**（`--workers=4`）内连续执行，未传任何宽高/帧率/帧数参数，全部自动探测并动态切换视口（`surface size mismatch = 0`）：
 
@@ -54,7 +126,7 @@
 > \* 注：`claude-design-send`（2 个 `<video>`）与 `HF-heygen-stripe`（7 个 `<video>`）的局部 SSIM 差异源于页面内嵌 H.264 `<video>` 标签（当前构建未开启 `proprietary_codecs`）。其余 4 个不含 `<video>` 的工程全部实现 **0 帧偏差（`SSIM 0.9977–0.9996`）**。  
 > 注：`spacex-launch` 中约 `1.1s` 为外链 CDN 脚本 `CustomEase.min.js` 下载等待，纯渲染+编码阶段仅 `4.85s`（对比原版 `capture 29.4s` 为 **`6.1×`**）。
 
-### 3.2 经典 HTML / WebGL2 / Three.js 基准工程（5 个工程，同输入已编译 HTML）
+### 4.2 经典 HTML / WebGL2 / Three.js 基准工程（5 个工程，同输入已编译 HTML）
 
 | 工程名称 | 场景与帧数 (`1920×1080@30`) | 原版 HF2 CLI | 单次 CLI (`w=4`) | 常驻 Daemon (`w=4`) | 最终加速比 | 渲染帧率 | 错位帧 / SSIM / PSNR |
 | --- | --- | :---: | :---: | :---: | :---: | :---: | :---: |
@@ -65,7 +137,7 @@
 | **`k3`** | 复杂长动画 · 494f (16.5s) | 27.20s | 4.52s | **3.98s**（3.06s） | **6.8×** | 161.2 fps | `0/494` · `0.9990` · 51.2 dB |
 | **5 工程合计** | **43.5s 视频 · 1,304 帧** | **80.01s** | **12.13s** | **9.17s** | **8.7×** | **161–586 fps** | **0 / 1,304 错位** |
 
-### 3.3 耗时对比图（去编译公平口径，单位：秒）
+### 4.3 耗时对比图（去编译公平口径，单位：秒）
 
 ```mermaid
 xychart-beta
@@ -78,7 +150,7 @@ xychart-beta
 
 ---
 
-## 4. 架构与阶段耗时拆解
+## 5. 架构与阶段耗时拆解
 
 ```mermaid
 flowchart LR
@@ -111,7 +183,7 @@ flowchart LR
 
 ---
 
-## 5. 硬件天花板与边界说明
+## 6. 硬件天花板与边界说明
 
 1. **已触达 Apple M4 Pro 单路硬编硅片天花板**：在同机实测 `ffmpeg` 纯黑 1080p（1,161 帧）VideoToolbox 硬编极限，H.264 为 `~235 fps`（`4.93s`），HEVC 为 `~213 fps`（`5.44s`）。本工具 `AVAssetWriter` 已稳定持续 **`~285 fps`（`4.07s`）**，4-worker 渲染吞吐（`313–586 fps`）已高于单路硬编上限。
 2. **内存背压稳定性**：编码背压启用后，`HF-heygen-stripe` 队列峰值从 `683 帧（~2.1 GB）` 降至 `73 帧（~220 MB）`，连续 6 任务跨分辨率热切换总物理内存峰值 `409 MB`，且耗时零回退。
